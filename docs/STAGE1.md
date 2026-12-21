@@ -17,7 +17,7 @@ Both source repos remain unchanged. `api/` and `web/` are ignored locally so the
 - Pull requests build but never push; pushes to `main` push images.
 - Images: `ghcr.io/<owner>/app-<service>:latest` and `:<git sha>` for `gateway`, `billing`, `chat`, `identity`, `match`, `notification`, `profile`, `subscription`, `tenant`.
 - Web artifacts: `web-angular` (tenant site) and `admin-web` (tenant admin). The third app, `super-admin`, exists in the web repo but is not in the matrix because this stage specified two sites.
-- The earlier Angular dependency fix exists only in the local web checkout and has not been pushed. Until `package.json` and `package-lock.json` are committed in `matrimony-saas-web`, `npm ci` in CI can fail with the original `ERESOLVE` conflict. This stage did not change those files.
+- If the source repos are private, create a repository secret `SOURCE_REPOS_TOKEN` containing a personal access token with read access to `matrimony-saas-api` and `matrimony-saas-web`; the workflow falls back to `GITHUB_TOKEN` when the secret is absent.
 - `DataMigrator` is a console tool, not an ASP.NET service, so it has no image.
 
 `Dockerfile` takes `SERVICE` as the project directory under `api/src`, for example `Gateway/MatrimonialSaaS.Gateway`. It restores all project files first, then publishes with `-a arm64`, listens on `8080`, and runs as the built-in `app` user.
@@ -45,6 +45,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-run.ps1
 
 ## Reading failures
 
+- `Not Found - .../repos/{owner}/{repo}` on a source checkout = the token cannot see that repo; add `SOURCE_REPOS_TOKEN` with read access to both source repos.
+- `Node.js 20 is deprecated` annotations are informational; the actions are forced onto Node.js 24 and the jobs continue.
 - `images (gateway)`, `images (billing)`, etc. = one Docker build/push per service; open the job to see restore or publish errors.
 - `web (web-angular)` / `web (admin-web)` = `npm ci` or `nx build` failure; artifact upload failures mean the output path changed.
 - `FAIL - ... arm64 manifest` = the tag exists but does not include an `arm64` platform entry.

@@ -41,6 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: avinashcharapale/matrimony-saas-api
+          token: ${{ secrets.SOURCE_REPOS_TOKEN || secrets.GITHUB_TOKEN }}
           path: api
       - name: Lowercase GHCR owner
         id: owner
@@ -83,6 +84,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: avinashcharapale/matrimony-saas-web
+          token: ${{ secrets.SOURCE_REPOS_TOKEN || secrets.GITHUB_TOKEN }}
           path: web
       - uses: actions/setup-node@v4
         with:
