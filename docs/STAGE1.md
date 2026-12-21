@@ -49,6 +49,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check-run.ps1
 - `Node.js 20 is deprecated` annotations are informational; the actions are forced onto Node.js 24 and the jobs continue.
 - `images (gateway)`, `images (billing)`, etc. = one Docker build/push per service; open the job to see restore or publish errors.
 - `web (web-angular)` / `web (admin-web)` = `npm ci` or `nx build` failure; artifact upload failures mean the output path changed.
+- `web (admin-web)` only: the workflow temporarily raises the initial bundle budget in the checked-out `web/apps/admin-web/project.json` from `1mb` to `2mb` before building. The source repo is not changed.
 - `FAIL - ... arm64 manifest` = the tag exists but does not include an `arm64` platform entry.
 - `FAIL - no existing files modified versus main` = an existing file in this repo was changed; this stage must contain only new files.
 
