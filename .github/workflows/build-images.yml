@@ -79,6 +79,8 @@ jobs:
             output: dist/apps/web-angular/browser
           - app: admin-web
             output: dist/apps/admin-web/browser
+          - app: super-admin
+            output: dist/apps/super-admin/browser
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4

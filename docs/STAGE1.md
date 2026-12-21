@@ -16,7 +16,7 @@ Both source repos remain unchanged. `api/` and `web/` are ignored locally so the
 - Push to `main`, open a pull request, or use **Run workflow** (`workflow_dispatch`).
 - Pull requests build but never push; pushes to `main` push images.
 - Images: `ghcr.io/<owner>/app-<service>:latest` and `:<git sha>` for `gateway`, `billing`, `chat`, `identity`, `match`, `notification`, `profile`, `subscription`, `tenant`.
-- Web artifacts: `web-angular` (tenant site) and `admin-web` (tenant admin). The third app, `super-admin`, exists in the web repo but is not in the matrix because this stage specified two sites.
+- Web artifacts: `web-angular` (tenant site), `admin-web` (tenant admin), and `super-admin`.
 - If the source repos are private, create a repository secret `SOURCE_REPOS_TOKEN` containing a personal access token with read access to `matrimony-saas-api` and `matrimony-saas-web`; the workflow falls back to `GITHUB_TOKEN` when the secret is absent.
 - `DataMigrator` is a console tool, not an ASP.NET service, so it has no image.
 
