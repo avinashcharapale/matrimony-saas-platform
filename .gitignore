@@ -1,0 +1,15 @@
+node_modules/
+.angular/
+dist/
+bin/
+obj/
+.vs/
+publish/
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+api/
+web/
