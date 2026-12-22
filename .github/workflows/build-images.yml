@@ -6,107 +6,313 @@ on:
       - main
   pull_request:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Build scope'
+        type: choice
+        default: all
+        options:
+          - all
+          - images
+          - web
+      services:
+        description: 'Comma-separated services (or all)'
+        type: string
+        default: all
+      apps:
+        description: 'Comma-separated apps (or all; aliases: tenant-user, tenant-admin, super-admin)'
+        type: string
+        default: all
+      push:
+        description: 'Publish images to GHCR'
+        type: boolean
+        default: true
+      api_ref:
+        description: 'matrimony-saas-api branch/tag/SHA'
+        type: string
+        default: main
+      web_ref:
+        description: 'matrimony-saas-web branch/tag/SHA'
+        type: string
+        default: main
+  repository_dispatch:
+    types:
+      - build-images
 
 permissions:
   contents: read
-  packages: write
+
+concurrency:
+  group: stage1-${{ github.event_name }}-${{ github.event.client_payload.source_repo || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
-  images:
+  prepare:
+    name: Resolve build matrix
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - service: gateway
-            project: Gateway/MatrimonialSaaS.Gateway
-          - service: billing
-            project: Services/Billing/MatrimonialSaaS.Services.Billing.API
-          - service: chat
-            project: Services/Chat/MatrimonialSaaS.Services.Chat.API
-          - service: identity
-            project: Services/Identity/MatrimonialSaaS.Services.Identity.API
-          - service: match
-            project: Services/Match/MatrimonialSaaS.Services.Match.API
-          - service: notification
-            project: Services/Notification/MatrimonialSaaS.Services.Notification.API
-          - service: profile
-            project: Services/Profile/MatrimonialSaaS.Services.Profile.API
-          - service: subscription
-            project: Services/Subscription/MatrimonialSaaS.Services.Subscription.API
-          - service: tenant
-            project: Services/Tenant/MatrimonialSaaS.Services.Tenant.API
+    timeout-minutes: 10
+    outputs:
+      images_matrix: ${{ steps.resolve.outputs.images_matrix }}
+      web_matrix: ${{ steps.resolve.outputs.web_matrix }}
+      has_images: ${{ steps.resolve.outputs.has_images }}
+      has_web: ${{ steps.resolve.outputs.has_web }}
+      api_ref: ${{ steps.resolve.outputs.api_ref }}
+      web_ref: ${{ steps.resolve.outputs.web_ref }}
+      api_sha: ${{ steps.resolve.outputs.api_sha }}
+      web_sha: ${{ steps.resolve.outputs.web_sha }}
+      push_images: ${{ steps.resolve.outputs.push_images }}
+      build_reason: ${{ steps.resolve.outputs.build_reason }}
+      owner: ${{ steps.resolve.outputs.owner }}
+      arm64_platform: ${{ steps.resolve.outputs.arm64_platform }}
+      runner_label: ${{ steps.resolve.outputs.runner_label }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Resolve matrix, refs and SHAs
+        id: resolve
+        env:
+          SOURCE_REPOS_TOKEN: ${{ secrets.SOURCE_REPOS_TOKEN || github.token }}
+          INPUT_SCOPE: ${{ inputs.scope }}
+          INPUT_SERVICES: ${{ inputs.services }}
+          INPUT_APPS: ${{ inputs.apps }}
+          INPUT_PUSH: ${{ inputs.push }}
+          INPUT_API_REF: ${{ inputs.api_ref }}
+          INPUT_WEB_REF: ${{ inputs.web_ref }}
+          VAR_ARM64_PLATFORM: ${{ vars.ARM64_PLATFORM }}
+          VAR_ARM64_RUNNER: ${{ vars.ARM64_RUNNER }}
+        run: node scripts/ci/prepare.js
+
+  images:
+    name: Backend ${{ matrix.service }}
+    needs: prepare
+    if: needs.prepare.outputs.has_images == 'true'
+    runs-on: ${{ needs.prepare.outputs.runner_label }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.prepare.outputs.images_matrix) }}
+    steps:
       - uses: actions/checkout@v4
+      - name: Checkout matrimony-saas-api at ${{ matrix.source_sha }}
+        uses: actions/checkout@v4
         with:
           repository: avinashcharapale/matrimony-saas-api
-          token: ${{ secrets.SOURCE_REPOS_TOKEN || secrets.GITHUB_TOKEN }}
+          ref: ${{ matrix.source_sha }}
+          token: ${{ secrets.SOURCE_REPOS_TOKEN || github.token }}
           path: api
       - name: Lowercase GHCR owner
         id: owner
         shell: bash
-        run: echo "value=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+        run: echo "value=$(echo '${{ needs.prepare.outputs.owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - name: Set up QEMU
+        if: needs.prepare.outputs.runner_label == 'ubuntu-latest'
+        uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Login to GHCR
-        if: github.event_name != 'pull_request'
+        if: needs.prepare.outputs.push_images == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+          password: ${{ github.token }}
+      - name: Check immutable SHA tag
+        id: existing
+        if: needs.prepare.outputs.push_images == 'true'
+        shell: bash
+        env:
+          IMAGE: ghcr.io/${{ steps.owner.outputs.value }}/${{ matrix.image }}
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}" >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Immutable tag ${IMAGE}:${{ matrix.source_sha }} already exists; skipping rebuild."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and push ${{ matrix.image }}
+        id: build
+        if: needs.prepare.outputs.push_images != 'true' || steps.existing.outputs.already_published != 'true'
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
-          platforms: linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          platforms: ${{ needs.prepare.outputs.arm64_platform }}
+          push: ${{ needs.prepare.outputs.push_images == 'true' }}
+          load: ${{ needs.prepare.outputs.push_images != 'true' }}
           build-args: |
             SERVICE=${{ matrix.project }}
           tags: |
-            ghcr.io/${{ steps.owner.outputs.value }}/app-${{ matrix.service }}:latest
-            ghcr.io/${{ steps.owner.outputs.value }}/app-${{ matrix.service }}:${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+            ghcr.io/${{ steps.owner.outputs.value }}/${{ matrix.image }}:${{ matrix.source_sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/avinashcharapale/matrimony-saas-api
+            org.opencontainers.image.revision=${{ matrix.source_sha }}
+            org.opencontainers.image.title=${{ matrix.image }}
+          cache-from: type=gha,scope=backend-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=backend-${{ matrix.service }}
+          provenance: false
+      - name: Validate ARM64 architecture
+        shell: bash
+        env:
+          PUSH: ${{ needs.prepare.outputs.push_images }}
+          IMAGE: ghcr.io/${{ steps.owner.outputs.value }}/${{ matrix.image }}
+          PLATFORM: ${{ needs.prepare.outputs.arm64_platform }}
+          ALREADY: ${{ steps.existing.outputs.already_published }}
+        run: |
+          if [ "$PUSH" = "true" ]; then
+            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{json .}}')
+            echo "$INSPECT"
+            echo "$INSPECT" | node -e "let s=''; process.stdin.on('data',d=>s+=d); process.stdin.on('end',()=>{const d=JSON.parse(s)||{}; const p=[]; if(d.Manifest&&d.Manifest.Platform)p.push(d.Manifest.Platform); if(Array.isArray(d.Manifests))for(const m of d.Manifests)if(m.Platform)p.push(m.Platform); console.log('platforms: '+p.join(', ')); if(!p.includes('linux/arm64')){console.error('::error::Published image is not linux/arm64'); process.exit(1)}})"
+          else
+            ARCH=$(docker image inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{.Architecture}}')
+            echo "Local build architecture: $ARCH"
+            if [ "$ARCH" != "arm64" ]; then echo "::error::Built image architecture '$ARCH' is not arm64"; exit 1; fi
+          fi
+      - name: Publish latest tag
+        if: needs.prepare.outputs.push_images == 'true' && matrix.latest == true
+        shell: bash
+        env:
+          IMAGE: ghcr.io/${{ steps.owner.outputs.value }}/${{ matrix.image }}
+        run: |
+          docker buildx imagetools create --tag "${IMAGE}:latest" "${IMAGE}:${{ matrix.source_sha }}"
+          echo "::notice::Updated ${IMAGE}:latest from validated ${IMAGE}:${{ matrix.source_sha }}"
 
   web:
-    runs-on: ubuntu-latest
+    name: Frontend ${{ matrix.image }}
+    needs: prepare
+    if: needs.prepare.outputs.has_web == 'true'
+    runs-on: ${{ needs.prepare.outputs.runner_label }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - app: web-angular
-            output: dist/apps/web-angular/browser
-          - app: admin-web
-            output: dist/apps/admin-web/browser
-          - app: super-admin
-            output: dist/apps/super-admin/browser
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.prepare.outputs.web_matrix) }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - name: Checkout matrimony-saas-web at ${{ matrix.source_sha }}
+        uses: actions/checkout@v4
         with:
           repository: avinashcharapale/matrimony-saas-web
-          token: ${{ secrets.SOURCE_REPOS_TOKEN || secrets.GITHUB_TOKEN }}
+          ref: ${{ matrix.source_sha }}
+          token: ${{ secrets.SOURCE_REPOS_TOKEN || github.token }}
           path: web
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: npm ci
-        working-directory: web
-        run: npm ci
-      - name: Relax admin-web bundle budget for CI
-        if: matrix.app == 'admin-web'
-        working-directory: web
+      - name: Lowercase GHCR owner
+        id: owner
         shell: bash
-        run: |
-          node -e "const fs=require('fs'); const p='apps/admin-web/project.json'; const j=JSON.parse(fs.readFileSync(p,'utf8')); const b=j.targets.build.configurations.production.budgets.find(x=>x.type==='initial'); if (b) { b.maximumWarning='1mb'; b.maximumError='2mb'; fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n'); }"
-      - name: Build ${{ matrix.app }}
-        working-directory: web
-        run: npx nx build ${{ matrix.app }} --configuration=production
-      - uses: actions/upload-artifact@v4
+        run: echo "value=$(echo '${{ needs.prepare.outputs.owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - name: Set up QEMU
+        if: needs.prepare.outputs.runner_label == 'ubuntu-latest'
+        uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Login to GHCR
+        if: needs.prepare.outputs.push_images == 'true'
+        uses: docker/login-action@v3
         with:
-          name: web-${{ matrix.app }}
-          path: web/${{ matrix.output }}
-          if-no-files-found: error
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Check immutable SHA tag
+        id: existing
+        if: needs.prepare.outputs.push_images == 'true'
+        shell: bash
+        env:
+          IMAGE: ghcr.io/${{ steps.owner.outputs.value }}/${{ matrix.image }}
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}" >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Immutable tag ${IMAGE}:${{ matrix.source_sha }} already exists; skipping rebuild."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and push ${{ matrix.image }}
+        id: build
+        if: needs.prepare.outputs.push_images != 'true' || steps.existing.outputs.already_published != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/web.Dockerfile
+          platforms: ${{ needs.prepare.outputs.arm64_platform }}
+          push: ${{ needs.prepare.outputs.push_images == 'true' }}
+          load: ${{ needs.prepare.outputs.push_images != 'true' }}
+          build-args: |
+            APP=${{ matrix.app }}
+            VCS_REF=${{ matrix.source_sha }}
+          tags: |
+            ghcr.io/${{ steps.owner.outputs.value }}/${{ matrix.image }}:${{ matrix.source_sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/avinashcharapale/matrimony-saas-web
+            org.opencontainers.image.revision=${{ matrix.source_sha }}
+            org.opencontainers.image.title=${{ matrix.image }}
+          cache-from: type=gha,scope=web-${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=web-${{ matrix.app }}
+          provenance: false
+      - name: Validate ARM64 architecture
+        shell: bash
+        env:
+          PUSH: ${{ needs.prepare.outputs.push_images }}
+          IMAGE: ghcr.io/${{ steps.owner.outputs.value }}/${{ matrix.image }}
+          PLATFORM: ${{ needs.prepare.outputs.arm64_platform }}
+          ALREADY: ${{ steps.existing.outputs.already_published }}
+        run: |
+          if [ "$PUSH" = "true" ]; then
+            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{json .}}')
+            echo "$INSPECT"
+            echo "$INSPECT" | node -e "let s=''; process.stdin.on('data',d=>s+=d); process.stdin.on('end',()=>{const d=JSON.parse(s)||{}; const p=[]; if(d.Manifest&&d.Manifest.Platform)p.push(d.Manifest.Platform); if(Array.isArray(d.Manifests))for(const m of d.Manifests)if(m.Platform)p.push(m.Platform); console.log('platforms: '+p.join(', ')); if(!p.includes('linux/arm64')){console.error('::error::Published image is not linux/arm64'); process.exit(1)}})"
+          else
+            ARCH=$(docker image inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{.Architecture}}')
+            echo "Local build architecture: $ARCH"
+            if [ "$ARCH" != "arm64" ]; then echo "::error::Built image architecture '$ARCH' is not arm64"; exit 1; fi
+          fi
+      - name: Publish latest tag
+        if: needs.prepare.outputs.push_images == 'true' && matrix.latest == true
+        shell: bash
+        env:
+          IMAGE: ghcr.io/${{ steps.owner.outputs.value }}/${{ matrix.image }}
+        run: |
+          docker buildx imagetools create --tag "${IMAGE}:latest" "${IMAGE}:${{ matrix.source_sha }}"
+          echo "::notice::Updated ${IMAGE}:latest from validated ${IMAGE}:${{ matrix.source_sha }}"
+
+  summary:
+    name: Stage 1 summary
+    needs: [prepare, images, web]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Write job status summary
+        shell: bash
+        env:
+          IMAGES_RESULT: ${{ needs.images.result }}
+          WEB_RESULT: ${{ needs.web.result }}
+          PUSH_IMAGES: ${{ needs.prepare.outputs.push_images }}
+          API_REF: ${{ needs.prepare.outputs.api_ref }}
+          API_SHA: ${{ needs.prepare.outputs.api_sha }}
+          WEB_REF: ${{ needs.prepare.outputs.web_ref }}
+          WEB_SHA: ${{ needs.prepare.outputs.web_sha }}
+          REASON: ${{ needs.prepare.outputs.build_reason }}
+          STAGE1_MATRICES: ${{ toJSON(fromJSON(needs.prepare.outputs.images_matrix)) }}
+          STAGE1_WEB_MATRICES: ${{ toJSON(fromJSON(needs.prepare.outputs.web_matrix)) }}
+        run: |
+          {
+            echo "### Stage 1 outcome"
+            echo ""
+            echo "- Backend job: \`$IMAGES_RESULT\`"
+            echo "- Frontend job: \`$WEB_RESULT\`"
+            echo "- Publish to GHCR: \`$PUSH_IMAGES\`"
+            echo "- Reason: \`$REASON\`"
+            echo "- API ref/SHA: \`$API_REF\` / \`$API_SHA\`"
+            echo "- Web ref/SHA: \`$WEB_REF\` / \`$WEB_SHA\`"
+            echo ""
+            echo "**Backend images:** $STAGE1_MATRICES"
+            echo ""
+            echo "**Frontend images:** $STAGE1_WEB_MATRICES"
+          } >> "$GITHUB_STEP_SUMMARY"
