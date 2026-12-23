@@ -110,7 +110,7 @@ function main() {
     selectedApps = res.apps.map(a => a.app);
     reason = 'manual-dispatch';
     pushImages = (process.env.INPUT_PUSH || 'true').toLowerCase() === 'true';
-    latestBackend = pushImages && isMainRef && apiRef === 'main';
+    latestBackend = pushImages && isMainRef && (apiRef === 'main' || apiRef === 'master');
     latestWeb = pushImages && isMainRef && webRef === 'main';
 
   } else if (eventName === 'repository_dispatch') {
@@ -155,7 +155,7 @@ function main() {
     else selectedServices = [];
     reason = String(payload.reason || 'repository-dispatch').slice(0, 80);
     pushImages = true;
-    latestBackend = pushImages && isApi && srcRef === 'refs/heads/main';
+    latestBackend = pushImages && isApi && (srcRef === 'refs/heads/main' || srcRef === 'refs/heads/master');
     latestWeb = pushImages && !isApi && srcRef === 'refs/heads/main';
 
   } else if (eventName === 'push' || eventName === 'pull_request') {
