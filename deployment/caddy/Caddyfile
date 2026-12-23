@@ -1,0 +1,73 @@
+{
+	email {$ACME_EMAIL}
+
+	# On-demand TLS: Caddy asks gateway before issuing cert for an unknown domain.
+	# Gateway allows only active tenant domains (from DB) + configured platform domains.
+	on_demand_tls {
+		ask http://gateway:8080/api/gateway/domain-allow
+		interval 2m
+		burst 10
+	}
+}
+
+# Dedicated Super Admin domain (platform-controlled).
+{$SUPER_ADMIN_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	reverse_proxy web-super-admin:8080
+}
+
+# Tenant/custom domains (subdomains or independent domains).
+# Domain is NOT hardcoded; Caddy obtains cert on-demand after ask-endpoint approval.
+https:// {
+	tls {
+		on_demand
+	}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	@api path /api/* /identity/* /tenant/* /profile/* /subscription/* /match/* /chat/* /notification/* /billing/* /gateway/* /hubs/*
+	handle @api {
+		reverse_proxy gateway:8080 {
+			header_up X-Forwarded-Host {host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Tenant-Host {host}
+		}
+	}
+
+	# Tenant Admin app is served on same tenant domain under /admin.
+	# Domain alone cannot distinguish admin vs user; path split is deterministic.
+	@admin path /admin /admin/*
+	handle @admin {
+		uri strip_prefix /admin
+		reverse_proxy web-tenant-admin:8080
+	}
+
+	# Tenant User app (default).
+	handle {
+		reverse_proxy web-tenant-user:8080
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

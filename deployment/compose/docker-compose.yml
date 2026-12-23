@@ -1,0 +1,248 @@
+# Base compose (local/dev parity). Production uses docker-compose.prod.yml override.
+# Images are ARM64 (linux/arm64). No source builds required on the VM.
+
+name: matrimony-saas
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-dotnet-env: &dotnet-env
+  ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+  ASPNETCORE_URLS: http://+:8080
+  Database__Provider: Postgres
+  ConnectionStrings__DefaultConnection: Host=${POSTGRES_HOST:-postgres};Port=${POSTGRES_PORT:-5432};Database=${POSTGRES_DB:-matrimony_saas};Username=${POSTGRES_APP_USER:-matrimony_app};Password=${POSTGRES_APP_PASSWORD};Include Error Detail=false
+  JwtSettings__Secret: ${JWT_SECRET}
+  JwtSettings__Issuer: ${JWT_ISSUER:-MatrimonialSaaS}
+  JwtSettings__Audience: ${JWT_AUDIENCE:-MatrimonialSaaS}
+  JwtSettings__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES:-1440}
+  Auth__Otp__HmacSecret: ${OTP_HMAC_SECRET}
+  InternalServices__Token: ${INTERNAL_SERVICES_TOKEN}
+  Cors__AllowedOrigins__0: ${CORS_ALLOWED_ORIGINS:-https://admin.platform.example.com}
+  DOTNET_GCHeapHardLimitPercent: ${DOTNET_GCHeapHardLimitPercent:-60}
+
+x-dotnet-base: &dotnet-base
+  restart: unless-stopped
+  networks:
+    - app
+  logging: *default-logging
+  environment:
+    <<: *dotnet-env
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+    interval: 30s
+    timeout: 5s
+    retries: 5
+    start_period: 30s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: matrimony-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-matrimony_saas}
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-matrimony_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER:-postgres} -d ${POSTGRES_DB:-matrimony_saas}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    logging: *default-logging
+    # No ports: postgres is internal-only (never exposed publicly).
+
+  gateway:
+    image: ghcr.io/${GHCR_OWNER}/app-gateway:${IMAGE_TAG}
+    container_name: matrimony-gateway
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *dotnet-env
+      ServiceUrlMode: Docker
+      # YARP destinations (Docker DNS names on internal network)
+      ReverseProxy__Clusters__identity-cluster__Destinations__identity-api__Address: http://identity:8080
+      ReverseProxy__Clusters__tenant-cluster__Destinations__tenant-api__Address: http://tenant:8080
+      ReverseProxy__Clusters__profile-cluster__Destinations__profile-api__Address: http://profile:8080
+      ReverseProxy__Clusters__subscription-cluster__Destinations__subscription-api__Address: http://subscription:8080
+      ReverseProxy__Clusters__match-cluster__Destinations__match-api__Address: http://match:8080
+      ReverseProxy__Clusters__chat-cluster__Destinations__chat-api__Address: http://chat:8080
+      ReverseProxy__Clusters__notification-cluster__Destinations__notification-api__Address: http://notification:8080
+      ReverseProxy__Clusters__billing-cluster__Destinations__billing-api__Address: http://billing:8080
+      # ServiceUrls (used by gateway internal clients like TenantResolver)
+      ServiceUrls__Identity: http://identity:8080
+      ServiceUrls__Tenant: http://tenant:8080
+      ServiceUrls__Profile: http://profile:8080
+      ServiceUrls__Subscription: http://subscription:8080
+      ServiceUrls__Match: http://match:8080
+      ServiceUrls__Chat: http://chat:8080
+      ServiceUrls__Notification: http://notification:8080
+      ServiceUrls__Billing: http://billing:8080
+      # Caddy on-demand TLS ask allowlist
+      PlatformDomains__SuperAdmin: ${SUPER_ADMIN_DOMAIN}
+      PlatformDomains__Apex: ${PLATFORM_APEX_DOMAIN:-}
+    networks:
+      - edge
+      - app
+      - data
+
+  identity:
+    image: ghcr.io/${GHCR_OWNER}/app-identity:${IMAGE_TAG}
+    container_name: matrimony-identity
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  tenant:
+    image: ghcr.io/${GHCR_OWNER}/app-tenant:${IMAGE_TAG}
+    container_name: matrimony-tenant
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  profile:
+    image: ghcr.io/${GHCR_OWNER}/app-profile:${IMAGE_TAG}
+    container_name: matrimony-profile
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  subscription:
+    image: ghcr.io/${GHCR_OWNER}/app-subscription:${IMAGE_TAG}
+    container_name: matrimony-subscription
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  match:
+    image: ghcr.io/${GHCR_OWNER}/app-match:${IMAGE_TAG}
+    container_name: matrimony-match
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  chat:
+    image: ghcr.io/${GHCR_OWNER}/app-chat:${IMAGE_TAG}
+    container_name: matrimony-chat
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  notification:
+    image: ghcr.io/${GHCR_OWNER}/app-notification:${IMAGE_TAG}
+    container_name: matrimony-notification
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  billing:
+    image: ghcr.io/${GHCR_OWNER}/app-billing:${IMAGE_TAG}
+    container_name: matrimony-billing
+    <<: *dotnet-base
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  web-tenant-user:
+    image: ghcr.io/${GHCR_OWNER}/app-tenant-user:${IMAGE_TAG}
+    container_name: matrimony-web-tenant-user
+    restart: unless-stopped
+    networks: [edge]
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  web-tenant-admin:
+    image: ghcr.io/${GHCR_OWNER}/app-tenant-admin:${IMAGE_TAG}
+    container_name: matrimony-web-tenant-admin
+    restart: unless-stopped
+    networks: [edge]
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  web-super-admin:
+    image: ghcr.io/${GHCR_OWNER}/app-super-admin:${IMAGE_TAG}
+    container_name: matrimony-web-super-admin
+    restart: unless-stopped
+    networks: [edge]
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: matrimony-caddy
+    restart: unless-stopped
+    depends_on:
+      - gateway
+      - web-tenant-user
+      - web-tenant-admin
+      - web-super-admin
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SUPER_ADMIN_DOMAIN: ${SUPER_ADMIN_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge
+    logging: *default-logging
+
+networks:
+  edge:
+    name: matrimony-edge
+  app:
+    name: matrimony-app
+    internal: true
+  data:
+    name: matrimony-data
+    internal: true
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

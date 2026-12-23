@@ -1,0 +1,72 @@
+name: Deploy to Oracle ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Immutable image tag (source SHA) to deploy"
+        required: true
+        type: string
+      service:
+        description: "Service to deploy (all|gateway|identity|tenant|profile|subscription|match|chat|notification|billing|web-tenant-user|web-tenant-admin|web-super-admin)"
+        required: true
+        default: "all"
+        type: string
+      run_migrations:
+        description: "Run SQL migrations before restart"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-oracle-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.service }} @ ${{ inputs.image_tag }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Validate inputs
+        shell: bash
+        env:
+          TAG: ${{ inputs.image_tag }}
+          SERVICE: ${{ inputs.service }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]{7,64}$ ]] || { echo "Invalid image_tag"; exit 1; }
+          case "$SERVICE" in
+            all|gateway|identity|tenant|profile|subscription|match|chat|notification|billing|web-tenant-user|web-tenant-admin|web-super-admin) ;;
+            *) echo "Invalid service"; exit 1;;
+          esac
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.2
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          SERVICE: ${{ inputs.service }}
+          RUN_MIGRATIONS: ${{ inputs.run_migrations }}
+          GHCR_USER: ${{ secrets.GHCR_PULL_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        with:
+          host: ${{ secrets.ORACLE_VM_HOST }}
+          username: ${{ secrets.ORACLE_VM_USER }}
+          key: ${{ secrets.ORACLE_VM_SSH_KEY }}
+          port: ${{ secrets.ORACLE_VM_SSH_PORT || 22 }}
+          envs: IMAGE_TAG,SERVICE,RUN_MIGRATIONS,GHCR_USER,GHCR_TOKEN
+          script_stop: true
+          command_timeout: 30m
+          script: |
+            set -euo pipefail
+            cd /opt/matrimony
+            if [[ -n "${GHCR_USER:-}" && -n "${GHCR_TOKEN:-}" ]]; then
+              echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            fi
+            MIGRATE_FLAG=""
+            if [[ "${RUN_MIGRATIONS}" == "true" ]]; then MIGRATE_FLAG="--migrate"; fi
+            bash scripts/deploy.sh --tag "$IMAGE_TAG" --service "$SERVICE" $MIGRATE_FLAG
+            bash scripts/health-check.sh "$SERVICE"

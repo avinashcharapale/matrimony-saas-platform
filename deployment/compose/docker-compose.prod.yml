@@ -1,0 +1,71 @@
+# Production overrides for Oracle VM.Standard.A1.Flex (2 OCPU / 12 GB RAM).
+# Usage: docker compose -f deployment/compose/docker-compose.yml -f deployment/compose/docker-compose.prod.yml --env-file deployment/env/.env up -d
+
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=120
+      - -c
+      - wal_compression=on
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - log_min_duration_statement=1000
+    mem_limit: 1536m
+    cpus: "0.70"
+    shm_size: 256m
+
+  gateway:
+    mem_limit: 384m
+    cpus: "0.35"
+    environment:
+      DOTNET_GCHeapHardLimitPercent: "60"
+
+  identity:
+    mem_limit: 384m
+    cpus: "0.25"
+  tenant:
+    mem_limit: 384m
+    cpus: "0.20"
+  profile:
+    mem_limit: 512m
+    cpus: "0.25"
+  subscription:
+    mem_limit: 320m
+    cpus: "0.15"
+  match:
+    mem_limit: 320m
+    cpus: "0.15"
+  chat:
+    mem_limit: 384m
+    cpus: "0.20"
+  notification:
+    mem_limit: 320m
+    cpus: "0.15"
+  billing:
+    mem_limit: 320m
+    cpus: "0.15"
+
+  web-tenant-user:
+    mem_limit: 64m
+    cpus: "0.10"
+  web-tenant-admin:
+    mem_limit: 64m
+    cpus: "0.10"
+  web-super-admin:
+    mem_limit: 64m
+    cpus: "0.10"
+
+  caddy:
+    mem_limit: 128m
+    cpus: "0.15"
