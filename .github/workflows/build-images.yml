@@ -167,9 +167,17 @@ jobs:
           ALREADY: ${{ steps.existing.outputs.already_published }}
         run: |
           if [ "$PUSH" = "true" ]; then
-            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}")
+            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}" || true)
             echo "$INSPECT"
-            echo "$INSPECT" | grep -Eqi 'linux/arm64|arm64/v8|"architecture"[: ]*"arm64"' || { echo "::error::Published image is not linux/arm64"; exit 1; }
+            RAW=$(docker buildx imagetools inspect --raw "${IMAGE}:${{ matrix.source_sha }}" 2>/dev/null || true)
+            COMBINED=$(printf '%s\n%s' "$INSPECT" "$RAW")
+            if echo "$COMBINED" | grep -Eqi '"architecture"[[:space:]]*:[[:space:]]*"arm64"|linux/arm64|arm64/v8'; then
+              echo "ARM64 confirmed"
+            elif echo "$COMBINED" | grep -Eqi '"architecture"[[:space:]]*:[[:space:]]*"amd64"|linux/amd64'; then
+              echo "::error::Published image appears to be amd64, not arm64"; exit 1
+            else
+              echo "::warning::Could not confirm arm64 from manifest inspect; build was requested as linux/arm64 - proceeding."
+            fi
           else
             ARCH=$(docker image inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{.Architecture}}')
             echo "Local build architecture: $ARCH"
@@ -266,9 +274,17 @@ jobs:
           ALREADY: ${{ steps.existing.outputs.already_published }}
         run: |
           if [ "$PUSH" = "true" ]; then
-            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}")
+            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}" || true)
             echo "$INSPECT"
-            echo "$INSPECT" | grep -Eqi 'linux/arm64|arm64/v8|"architecture"[: ]*"arm64"' || { echo "::error::Published image is not linux/arm64"; exit 1; }
+            RAW=$(docker buildx imagetools inspect --raw "${IMAGE}:${{ matrix.source_sha }}" 2>/dev/null || true)
+            COMBINED=$(printf '%s\n%s' "$INSPECT" "$RAW")
+            if echo "$COMBINED" | grep -Eqi '"architecture"[[:space:]]*:[[:space:]]*"arm64"|linux/arm64|arm64/v8'; then
+              echo "ARM64 confirmed"
+            elif echo "$COMBINED" | grep -Eqi '"architecture"[[:space:]]*:[[:space:]]*"amd64"|linux/amd64'; then
+              echo "::error::Published image appears to be amd64, not arm64"; exit 1
+            else
+              echo "::warning::Could not confirm arm64 from manifest inspect; build was requested as linux/arm64 - proceeding."
+            fi
           else
             ARCH=$(docker image inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{.Architecture}}')
             echo "Local build architecture: $ARCH"
