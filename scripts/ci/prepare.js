@@ -82,7 +82,7 @@ function main() {
   const isForkPR = eventName === 'pull_request' && event.pull_request?.head?.repo?.fork === true;
 
   let payload = {};
-  let apiRef = 'main';
+  let apiRef = 'master';
   let webRef = 'main';
   let selectedServices = [];
   let selectedApps = [];

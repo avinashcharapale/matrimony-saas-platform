@@ -30,7 +30,7 @@ on:
       api_ref:
         description: 'matrimony-saas-api branch/tag/SHA'
         type: string
-        default: main
+        default: master
       web_ref:
         description: 'matrimony-saas-web branch/tag/SHA'
         type: string
@@ -299,8 +299,8 @@ jobs:
           WEB_REF: ${{ needs.prepare.outputs.web_ref }}
           WEB_SHA: ${{ needs.prepare.outputs.web_sha }}
           REASON: ${{ needs.prepare.outputs.build_reason }}
-          STAGE1_MATRICES: ${{ toJSON(fromJSON(needs.prepare.outputs.images_matrix)) }}
-          STAGE1_WEB_MATRICES: ${{ toJSON(fromJSON(needs.prepare.outputs.web_matrix)) }}
+          STAGE1_MATRICES: ${{ needs.prepare.outputs.images_matrix || '[]' }}
+          STAGE1_WEB_MATRICES: ${{ needs.prepare.outputs.web_matrix || '[]' }}
         run: |
           {
             echo "### Stage 1 outcome"
