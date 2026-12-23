@@ -167,9 +167,9 @@ jobs:
           ALREADY: ${{ steps.existing.outputs.already_published }}
         run: |
           if [ "$PUSH" = "true" ]; then
-            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{json .}}')
+            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}")
             echo "$INSPECT"
-            echo "$INSPECT" | node -e "let s=''; process.stdin.on('data',d=>s+=d); process.stdin.on('end',()=>{const d=JSON.parse(s)||{}; const p=[]; if(d.Manifest&&d.Manifest.Platform)p.push(d.Manifest.Platform); if(Array.isArray(d.Manifests))for(const m of d.Manifests)if(m.Platform)p.push(m.Platform); console.log('platforms: '+p.join(', ')); if(!p.includes('linux/arm64')){console.error('::error::Published image is not linux/arm64'); process.exit(1)}})"
+            echo "$INSPECT" | grep -Eqi 'linux/arm64|arm64/v8|"architecture"[: ]*"arm64"' || { echo "::error::Published image is not linux/arm64"; exit 1; }
           else
             ARCH=$(docker image inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{.Architecture}}')
             echo "Local build architecture: $ARCH"
@@ -266,9 +266,9 @@ jobs:
           ALREADY: ${{ steps.existing.outputs.already_published }}
         run: |
           if [ "$PUSH" = "true" ]; then
-            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{json .}}')
+            INSPECT=$(docker buildx imagetools inspect "${IMAGE}:${{ matrix.source_sha }}")
             echo "$INSPECT"
-            echo "$INSPECT" | node -e "let s=''; process.stdin.on('data',d=>s+=d); process.stdin.on('end',()=>{const d=JSON.parse(s)||{}; const p=[]; if(d.Manifest&&d.Manifest.Platform)p.push(d.Manifest.Platform); if(Array.isArray(d.Manifests))for(const m of d.Manifests)if(m.Platform)p.push(m.Platform); console.log('platforms: '+p.join(', ')); if(!p.includes('linux/arm64')){console.error('::error::Published image is not linux/arm64'); process.exit(1)}})"
+            echo "$INSPECT" | grep -Eqi 'linux/arm64|arm64/v8|"architecture"[: ]*"arm64"' || { echo "::error::Published image is not linux/arm64"; exit 1; }
           else
             ARCH=$(docker image inspect "${IMAGE}:${{ matrix.source_sha }}" --format '{{.Architecture}}')
             echo "Local build architecture: $ARCH"
